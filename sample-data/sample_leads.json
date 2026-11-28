@@ -1,0 +1,74 @@
+[
+  {
+    "_expect": "hot",
+    "first_name": "Dana", "last_name": "Ortiz",
+    "email": "dana.ortiz@northwind-freight.example.com",
+    "company": "Northwind Freight", "job_title": "CFO",
+    "message": "We're drowning in manual invoice matching across 3 entities. Looking to pick an AP automation tool this quarter - can we see a demo?",
+    "source": "demo_request"
+  },
+  {
+    "_expect": "hot",
+    "first_name": "Marcus", "last_name": "Lee",
+    "email": "marcus@ledgerlogic.example.com",
+    "company": "LedgerLogic", "job_title": "VP Finance",
+    "message": "Our close takes 12 days. Board wants it under 5. Interested in pricing for ~140 employees.",
+    "source": "pricing_page"
+  },
+  {
+    "_expect": "warm",
+    "first_name": "Priya", "last_name": "Raman",
+    "email": "priya.raman@brightpath-health.example.com",
+    "company": "BrightPath Health", "job_title": "Senior Accountant",
+    "message": "Downloading your AP benchmark report for our team.",
+    "source": "content_download"
+  },
+  {
+    "_expect": "warm or cold (too big, outside size band)",
+    "first_name": "Oliver", "last_name": "Grant",
+    "email": "o.grant@harbor-capital.example.com",
+    "company": "Harbor Capital", "job_title": "Finance Operations Manager",
+    "message": "Just researching options for next year.",
+    "source": "website_form"
+  },
+  {
+    "_expect": "cold",
+    "first_name": "Sam", "last_name": "Nguyen",
+    "email": "sam@tinyleaf-studio.example.com",
+    "company": "Tinyleaf Studio", "job_title": "Founder",
+    "message": "Do you have a free plan for freelancers?",
+    "source": "website_form"
+  },
+  {
+    "_expect": "disqualified",
+    "first_name": "Jordan", "last_name": "Blake",
+    "email": "jordan.blake.2027@gmail.com",
+    "company": "", "job_title": "Student",
+    "message": "Hi! Are you hiring interns for summer?",
+    "source": "website_form"
+  },
+  {
+    "_expect": "disqualified (vendor pitch)",
+    "first_name": "Taylor", "last_name": "Reed",
+    "email": "taylor@quillstack.example.com",
+    "company": "Quillstack", "job_title": "Account Executive",
+    "message": "We help SaaS companies 3x outbound pipeline with AI SDRs. Open to a 15 min call?",
+    "source": "website_form"
+  },
+  {
+    "_expect": "hot again -> HubSpot UPDATE, not a duplicate contact",
+    "first_name": "Dana", "last_name": "Ortiz",
+    "email": "DANA.ORTIZ@northwind-freight.example.com",
+    "company": "Northwind Freight", "job_title": "CFO",
+    "message": "Following up - also want to loop in our Controller.",
+    "source": "demo_request"
+  },
+  {
+    "_expect": "400 invalid email",
+    "first_name": "No", "last_name": "Email",
+    "email": "not-an-email",
+    "company": "Unknown", "job_title": "",
+    "message": "test",
+    "source": "website_form"
+  }
+]

@@ -1,0 +1,637 @@
+{
+  "name": "Speed-to-Lead Router (AI scoring + HubSpot dedupe)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "inbound-lead",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "bdbb1263-5b22-4961-af96-84afb65bc3a1",
+      "name": "Inbound Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "972e02f0-da98-4540-8e61-310799cf5905"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Edit these once after import ----\nconst settings = {\n  slack_webhook_url: 'https://hooks.slack.com/services/REPLACE/ME/PLEASE',\n  hubspot_portal_id: '247806715',   // used to build record links in Slack\n  model: 'claude-haiku-5-5',\n  thresholds: { hot: 75, warm: 45 },              // score >= hot -> hot, >= warm -> warm, else cold\n\n  // Ideal customer profile the AI scores against (fictional product)\n  icp: {\n    product: 'Ledgerline (fictional) - AP/AR automation software for mid-market finance teams',\n    target_industries: ['Financial Services', 'SaaS', 'Logistics', 'Healthcare'],\n    employee_range: [50, 1000],\n    target_regions: ['United States', 'Canada', 'United Kingdom'],\n    buyer_titles: ['CFO', 'VP Finance', 'Controller', 'Head of Finance', 'Finance Operations', 'RevOps'],\n    disqualifiers: ['students or job seekers', 'vendors pitching us', 'competitors', 'personal email with no identifiable company'],\n  },\n};\nreturn { json: { settings, body: $json.body ?? $json } };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "e11c8fa0-4956-4cc0-865c-a4666fdd32e8",
+      "name": "Settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || {};\nconst clean = v => String(v ?? '').trim();\nconst email = clean(b.email).toLowerCase();\nconst valid = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email);\nconst domain = valid ? email.split('@')[1] : '';\nconst personal = ['gmail.com','yahoo.com','hotmail.com','outlook.com','icloud.com','aol.com','proton.me','protonmail.com'];\n\nreturn { json: {\n  received_at: new Date().toISOString(),\n  received_ms: Date.now(),\n  valid,\n  error: valid ? null : 'Missing or invalid email',\n  first_name: clean(b.first_name),\n  last_name: clean(b.last_name),\n  email,\n  domain,\n  is_personal_email: personal.includes(domain),\n  company: clean(b.company),\n  job_title: clean(b.job_title),\n  employee_count: Number(b.employee_count) || null,\n  country: clean(b.country),\n  message: clean(b.message),\n  source: clean(b.source) || 'website_form',\n} };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "3560ac45-a781-47b7-b164-bb969aaab26a",
+      "name": "Normalize & Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "748bac2a-7add-42bb-998d-5de14bcc60a5",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1d14522f-7d28-402d-97b2-6875e6de9bf6",
+      "name": "Valid Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: $json.error } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "5485263c-0631-4f23-bc85-98de0dcd0638",
+      "name": "Respond 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Stand-in for a real enrichment API (Apollo, Clearbit, a Clay webhook, etc.).\n// Swap this node for an HTTP Request to your provider; keep the same output fields.\nconst MOCK = {\n  'northwind-freight.example.com': { industry: 'Logistics', employees: 420, country: 'United States', hq: 'Dallas, TX' },\n  'brightpath-health.example.com': { industry: 'Healthcare', employees: 260, country: 'United States', hq: 'Atlanta, GA' },\n  'quillstack.example.com':        { industry: 'SaaS', employees: 85, country: 'Canada', hq: 'Toronto, ON' },\n  'harbor-capital.example.com':    { industry: 'Financial Services', employees: 1800, country: 'United Kingdom', hq: 'London' },\n  'tinyleaf-studio.example.com':   { industry: 'Design Agency', employees: 6, country: 'United States', hq: 'Portland, OR' },\n  'ledgerlogic.example.com':       { industry: 'SaaS', employees: 140, country: 'United States', hq: 'Austin, TX' },\n};\nconst hit = MOCK[$json.domain];\nreturn { json: {\n  ...$json,\n  industry: hit?.industry ?? null,\n  employee_count: hit?.employees ?? $json.employee_count,\n  country: hit?.country ?? ($json.country || null),\n  hq: hit?.hq ?? null,\n  enrichment_source: hit ? 'mock_enrichment' : 'form_only',\n} };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "9a6ece9b-4ced-4e2d-bfc0-9c5ef7b05d5f",
+      "name": "Enrich Company (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { settings } = $('Settings').item.json;\nconst lead = $json;\n\nconst system = `You are a RevOps lead-qualification assistant. Score inbound leads against the ICP below.\nReturn ONLY a JSON object, no prose, no code fences, with exactly these keys:\n{\"score\": integer 0-100, \"disqualified\": boolean, \"reason\": \"one sentence, max 25 words\",\n \"fit_signals\": [\"short\", \"phrases\"], \"draft_reply\": \"string\"}\nRules:\n- Weigh title seniority/function, industry, company size, region, and buying intent in the message.\n- disqualified=true for anything matching the disqualifiers.\n- draft_reply: if score >= ${settings.thresholds.hot}, write a reply from an SDR named Alex, max 90 words, that references their message and proposes two meeting times next week. Otherwise use \"\".\nICP: ${JSON.stringify(settings.icp)}`;\n\nconst leadForAi = {\n  name: `${lead.first_name} ${lead.last_name}`.trim(), email_domain: lead.domain,\n  personal_email: lead.is_personal_email, company: lead.company, job_title: lead.job_title,\n  industry: lead.industry, employee_count: lead.employee_count, country: lead.country,\n  message: lead.message, source: lead.source,\n};\n\nreturn { json: {\n  ...lead,\n  request_body: {\n    model: settings.model,\n    max_tokens: 2000,\n    system,\n    messages: [{ role: 'user', content: `Lead:\\n${JSON.stringify(leadForAi, null, 2)}` }],\n  },\n} };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "63bbe1cf-8337-4242-b9cd-afb36d25171c",
+      "name": "Build Scoring Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request_body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "d8d975d0-ff38-402e-9354-d0885ff91c79",
+      "name": "AI Lead Scoring (Claude)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const { settings } = $('Settings').item.json;\nconst lead = { ...$('Build Scoring Request').item.json };\ndelete lead.request_body;\n\nlet ai;\ntry {\n  const text = ($json.content || []).filter(c => c.type === 'text').map(c => c.text || '').join('').replace(/```(json)?/g, '').trim();\n  ai = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));\n} catch (e) {\n  ai = { score: null, disqualified: false, reason: 'AI response could not be parsed - needs manual review', fit_signals: [], draft_reply: '' };\n}\n\nconst score = (ai.score !== null && ai.score !== '' && Number.isFinite(Number(ai.score))) ? Math.max(0, Math.min(100, Math.round(Number(ai.score)))) : null;\n// Tier is decided here in code, not by the model, so thresholds stay consistent and auditable.\nlet tier;\nif (score === null) tier = 'review';\nelse if (ai.disqualified) tier = 'disqualified';\nelse if (score >= settings.thresholds.hot) tier = 'hot';\nelse if (score >= settings.thresholds.warm) tier = 'warm';\nelse tier = 'cold';\n\n// Only send non-empty values so an update never blanks out existing CRM data.\nconst props = {\n  email: lead.email, firstname: lead.first_name, lastname: lead.last_name,\n  company: lead.company, jobtitle: lead.job_title, country: lead.country,\n  ai_lead_score: score, ai_lead_tier: tier, ai_lead_reason: ai.reason,\n};\nconst hubspot_properties = Object.fromEntries(Object.entries(props).filter(([, v]) => v !== null && v !== undefined && v !== ''));\n\nreturn { json: {\n  ...lead,\n  score, tier,\n  reason: ai.reason || '',\n  fit_signals: Array.isArray(ai.fit_signals) ? ai.fit_signals : [],\n  draft_reply: tier === 'hot' ? (ai.draft_reply || '') : '',\n  hubspot_properties,\n} };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "5367b979-a220-472a-8896-793347f50c2c",
+      "name": "Parse AI Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'email', operator: 'EQ', value: $json.email }] }], properties: ['email', 'ai_lead_tier'], limit: 1 }) }}",
+        "options": {}
+      },
+      "id": "d9c948b4-d65c-4532-b4fe-79d6fb108713",
+      "name": "HubSpot: Find Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "60359f40-12ed-4948-8bbc-6c1481025cfb",
+              "leftValue": "={{ $json.total }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8e853de1-b55b-40d7-ad92-b4042eb8c61a",
+      "name": "Existing Contact?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $json.results[0].id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: $('Parse AI Score').item.json.hubspot_properties }) }}",
+        "options": {}
+      },
+      "id": "1b4af42e-3e5d-479a-89e9-4afae6a84dc2",
+      "name": "HubSpot: Update Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: $('Parse AI Score').item.json.hubspot_properties }) }}",
+        "options": {}
+      },
+      "id": "b9bcfa24-df0b-493b-b944-07f98559ae38",
+      "name": "HubSpot: Create Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Parse AI Score').item.json;\nconst existed = ($('HubSpot: Find Contact').item.json.total || 0) > 0;\nreturn { json: {\n  ...lead,\n  hubspot_contact_id: $json.id,\n  hubspot_action: existed ? 'updated (deduped)' : 'created',\n} };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "ff27f466-603c-47e9-99dd-5864e0edca89",
+      "name": "Merge CRM Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "b7240338-f11a-45e1-b6c1-55d4c41752b3",
+              "leftValue": "={{ $json.tier }}",
+              "rightValue": "hot",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dceca074-974c-4360-bc16-0d510c246b3b",
+      "name": "Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').item.json.settings.slack_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: `:fire: *Hot inbound lead* (score ${$json.score}/100)\\n*${$json.first_name} ${$json.last_name}*, ${$json.job_title} at ${$json.company}\\n*Why:* ${$json.reason}\\n*HubSpot:* https://app-na2.hubspot.com/contacts/${$('Settings').item.json.settings.hubspot_portal_id}/record/0-1/${$json.hubspot_contact_id}\\n*Their message:* ${$json.message}\\n*Suggested reply:*\\n>${$json.draft_reply.replace(/\\n/g, '\\n>')}` }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "f8b8e21f-5e6a-4918-91a2-7a13020fa68d",
+      "name": "Slack: Alert Sales",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Merge CRM Result').item.json;\nconst seconds = (Date.now() - lead.received_ms) / 1000;\nreturn { json: {\n  received_at: lead.received_at,\n  name: `${lead.first_name} ${lead.last_name}`.trim(),\n  email: lead.email,\n  company: lead.company,\n  job_title: lead.job_title,\n  industry: lead.industry || '',\n  employees: lead.employee_count || '',\n  score: lead.score ?? '',\n  tier: lead.tier,\n  reason: lead.reason,\n  hubspot_action: lead.hubspot_action,\n  hubspot_contact_id: lead.hubspot_contact_id,\n  slack_alerted: lead.tier === 'hot',\n  enrichment_source: lead.enrichment_source,\n  seconds_to_route: Math.round(seconds * 10) / 10,\n} };\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "a4dfd244-2085-4b88-aeae-9d0b64ec79d4",
+      "name": "Build Log Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "PASTE_YOUR_GOOGLE_SHEET_URL"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead Log"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "d15adb29-b073-4488-98dd-fdcd93a458c1",
+      "name": "Log to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3300,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, tier: $('Build Log Row').item.json.tier, score: $('Build Log Row').item.json.score, hubspot_action: $('Build Log Row').item.json.hubspot_action, seconds_to_route: $('Build Log Row').item.json.seconds_to_route } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "d8a8acbe-6d7b-4b4b-a467-8fc66a519623",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3520,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Speed-to-Lead Router\nInbound form -> validate -> enrich -> AI score vs ICP -> dedupe into HubSpot -> Slack alert for hot leads -> log to Sheets.\n\n**Setup:** edit the *Settings* node, then add credentials to the Claude, HubSpot and Google Sheets nodes. See README.",
+        "height": 200,
+        "width": 520
+      },
+      "id": "2784d1c0-2a49-4394-a9eb-85c74bafa22b",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -60
+      ]
+    }
+  ],
+  "connections": {
+    "Inbound Lead Webhook": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Validate": {
+      "main": [
+        [
+          {
+            "node": "Valid Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Email?": {
+      "main": [
+        [
+          {
+            "node": "Enrich Company (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich Company (mock)": {
+      "main": [
+        [
+          {
+            "node": "Build Scoring Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Scoring Request": {
+      "main": [
+        [
+          {
+            "node": "AI Lead Scoring (Claude)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Lead Scoring (Claude)": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Score": {
+      "main": [
+        [
+          {
+            "node": "HubSpot: Find Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot: Find Contact": {
+      "main": [
+        [
+          {
+            "node": "Existing Contact?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Existing Contact?": {
+      "main": [
+        [
+          {
+            "node": "HubSpot: Update Contact",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot: Create Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot: Update Contact": {
+      "main": [
+        [
+          {
+            "node": "Merge CRM Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot: Create Contact": {
+      "main": [
+        [
+          {
+            "node": "Merge CRM Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge CRM Result": {
+      "main": [
+        [
+          {
+            "node": "Hot Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hot Lead?": {
+      "main": [
+        [
+          {
+            "node": "Slack: Alert Sales",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Log Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: Alert Sales": {
+      "main": [
+        [
+          {
+            "node": "Build Log Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Log Row": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Google Sheet": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false
+}
